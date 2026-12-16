@@ -2858,7 +2858,14 @@ function _propTaxThisMonth(props, dealAssets) {
 function _dealNetProceeds(deal, exitYear) {
   const ex  = deal.exit    || {};
   const cap = deal.capital || {};
-  if (ex.manualPrice != null && ex.manualPrice !== '') {
+  // ⚠ An agreed price only counts when the exit is actually a MANUAL one. This used to
+  // test `manualPrice` alone, ahead of the type, so a stray price left on an `auto` exit
+  // took over the proceeds — while the carrying value kept compounding at `rate`,
+  // because the cv path (`isManual`) correctly requires type === 'manual'. The two
+  // halves then disagreed about what the asset was worth: Carhué sold for $322,000 net
+  // out of a cv of ~$754,000 and $425,452 of net worth simply vanished at the sale
+  // month, with nothing spent. Same condition in both places, or §3 conservation breaks.
+  if (ex.type === 'manual' && ex.manualPrice != null && ex.manualPrice !== '') {
     return _netOfSellCosts(Number(ex.manualPrice), ex);
   }
   if (ex.type === 'auto') {
@@ -2930,7 +2937,8 @@ function _dealCashflow(deal, year, mo, da) {
     const [ey, em] = ex.date.split('-').map(Number);
     if (year === ey && mo === em) {
       let net;
-      if (ex.manualPrice != null && ex.manualPrice !== '') {
+      // Same guard as _dealNetProceeds: an agreed price belongs to a MANUAL exit.
+      if (ex.type === 'manual' && ex.manualPrice != null && ex.manualPrice !== '') {
         const _mp = Number(ex.manualPrice);
         if (da) da.cv = _mp;  // snap iliq carrying value to actual sale price (mirrors pre-yield fix)
         net = _netOfSellCosts(_mp, ex);
@@ -3331,7 +3339,8 @@ function runSim(monthlyOverride, yieldRateOverride, opts) {
           const [ey, em] = ex.date.split('-').map(Number);
           if (_yr === ey && mo === em) {
             let net;
-            if (ex.manualPrice != null && ex.manualPrice !== '') {
+            // Same guard as _dealNetProceeds: an agreed price belongs to a MANUAL exit.
+            if (ex.type === 'manual' && ex.manualPrice != null && ex.manualPrice !== '') {
               const _mp = Number(ex.manualPrice);
               if (da) da.cv = _mp;  // snap iliq carrying value to actual sale price
               net = _netOfSellCosts(_mp, ex);
@@ -3916,6 +3925,47 @@ window._selfTest = function() {
     assert('T21e salePrice 0 is honoured', near(jump(simWith(mk({ salePrice: 0 }))), 0, 60),
       `got ${Math.round(jump(simWith(mk({ salePrice: 0 }))))}`);
   } catch(e) { err('T21 sale price', e.message); }
+
+  // ── T22: an agreed price belongs to a MANUAL exit, never to an auto one ──────────
+  // A stray manualPrice left on an `auto` exit used to take over the PROCEEDS while the
+  // carrying value kept compounding at `rate` (the cv path correctly requires
+  // type === 'manual'). The two halves then disagreed about what the asset was worth and
+  // net worth evaporated at the sale with nothing spent: on the owner's real plan,
+  // $425,452 of it. Both halves now test the type, so §3 conservation holds either way.
+  try {
+    // ⚠ Everything that could legitimately move net worth in the sale month is switched
+    // off, so the assertion measures the SALE and nothing else: yieldRate 0 (market gain
+    // on the cash), and rate 0 on each exit below (that month's appreciation of the
+    // asset itself, ~$1,854 at 3% on $754k — a real gain, not a leak, and it masked the
+    // test either way).
+    const mkDeal = (exit) => ({ ...BASE, liquidBase: 500000, endAge: 62, monthlyExpenses: 0,
+      yieldRate: 0, yieldCurve: {}, useMedianReturn: false, propertyTaxRate: 0,
+      expenses: [], incomes: [], properties: [], crashYears: 0,
+      deals: [{ id: 'd1', name: 'Casa', enabled: true, capital: { type: 'none' },
+                returns: { type: 'none', untilSale: false }, exit }] });
+    const atExit = (sc) => {
+      S = deepCopy(sc); ensureFields();
+      const d = runSim();
+      for (let i = 1; i < d.monthly.length; i++) {
+        const p = d.monthly[i - 1], c = d.monthly[i];
+        for (const t of (c.txns || [])) if (t.type === 'deal-exit' && t.amount > 0)
+          return { net: t.amount, dNW: (c.liq + c.iliq) - (p.liq + p.iliq) };
+      }
+      return null;
+    };
+    const auto = atExit(mkDeal({ type: 'auto', date: '2029-06', basis: 700000, rate: 0,
+                                 sellingCosts: 0, manualPrice: 350000 }));
+    const man  = atExit(mkDeal({ type: 'manual', date: '2029-06', basis: 700000, rate: 0,
+                                 sellingCosts: 0, manualPrice: 350000 }));
+    assert('T22a stray manualPrice does not hijack an auto exit',
+      auto && auto.net > 600000, auto ? `net=${Math.round(auto.net)}` : 'no exit');
+    assert('T22b auto exit conserves net worth', auto && near(auto.dNW, 0, 500),
+      auto ? `dNW=${Math.round(auto.dNW)}` : 'no exit');
+    assert('T22c a real manual exit still uses its price', man && near(man.net, 350000, 500),
+      man ? `net=${Math.round(man.net)}` : 'no exit');
+    assert('T22d manual exit conserves net worth', man && near(man.dNW, 0, 500),
+      man ? `dNW=${Math.round(man.dNW)}` : 'no exit');
+  } catch(e) { err('T22 manualPrice guard', e.message); }
 
   const total = pass.length + fail.length;
   const summary = `_selfTest: ${pass.length}/${total} passed${fail.length ? '\nFAILED:\n  ' + fail.join('\n  ') : ''}`;
