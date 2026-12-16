@@ -24,7 +24,7 @@ reference.
    run §7 afterwards. Costs one file read; the alternative has cost far more.
 1. Run `_selfTest()` via Chrome MCP on the open Futuro tab (localhost:8765 or GitHub Pages)
 2. One call: `mcp__Claude_in_Chrome__javascript_tool` with `text: "_selfTest().summary"`
-3. If 52/52 passed → continue. If any fail → fix before touching anything else.
+3. If 56/56 passed → continue. If any fail → fix before touching anything else.
 
 **No browser available?** (remote/CI sessions) Run the suite headlessly with jsdom:
 ```bash
@@ -573,6 +573,14 @@ So never write `sellingCosts: 0` when you mean "unset" — that masks the global
 The property→deal migration used to do exactly this; `ensureFields` now strips those
 auto-generated zeros once, behind the `S._migSellCosts` flag.
 
+⚠ **An agreed price belongs to a MANUAL exit, never to an `auto` one.** `manualPrice`
+used to be tested on its own, ahead of the type, in all THREE places that read it — so a
+stray price left on an `auto` exit took over the proceeds while the carrying value kept
+compounding at `rate` (the cv path, `isManual`, correctly required `type === 'manual'`).
+The halves then disagreed about what the asset was worth and net worth evaporated at the
+sale with nothing spent: **$425,452** on the owner's real plan, where Carhué sold for
+$322,000 net out of a cv of ~$754,000. All three sites now test the type. T22 guards it.
+
 **Volatility drag applies ONLY to the flat `S.yieldRate`.** A per-age `S.yieldCurve`
 value is a *realized* path — its own ups and downs already drag compounding below the
 arithmetic mean, so applying σ²/2 on top double-penalizes. `getYield` returns curve
@@ -620,7 +628,7 @@ For any month: `Δ(liq + iliq)` should equal `income - expenses + mktGain`.
 At a manual exit: liq += net, iliq -= cv (which was snapped to manualPrice) → Δ = 0. ✓
 T12a/T12b regression tests enforce this.
 
-## Self-test suite — 52 assertions
+## Self-test suite — 56 assertions
 T1–T10: existing (yield, rent, property sale, market, inflation, ensureFields)
 T11/T11b: annual tooltip shows full annual amount
 T12a: manualPrice exit conserves net worth (Δ(liq+iliq) ≈ 0 at exit month)
@@ -635,6 +643,8 @@ T19: MC mean blends a partial yield curve with `S.yieldRate` instead of ignoring
 T20a–e: early-crash years are pinned, recover after the window, and survive the MC
 T21a–f: property `salePrice` overrides appreciation, interpolates, conserves net worth,
         and a sold property leaves the MONTHLY iliq total
+T22a–d: a stray `manualPrice` on an `auto` exit is ignored; a real `manual` exit still
+        uses its price; both conserve net worth
 
 **BASE fixture opts out of the new defaults** (`useMedianReturn:false`, `borrowRate:0`,
 `sellCostRate:0`, `propertyTaxRate:0`) so T1–T12 keep asserting raw engine mechanics.
