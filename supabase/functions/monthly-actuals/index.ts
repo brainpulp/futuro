@@ -23,6 +23,29 @@ const COVERAGE_DENSITY = 0.40;
 // busy November. Below this nothing is a month.
 const COVERAGE_MIN_TX = 20;
 
+// Some categories arrive in bursts rather than evenly, and a three-month window on one of
+// those reports whatever the window happened to catch. Shopping is the live example:
+// $9,257 in October 2026 against a $439 median -- a baseline built on that month reads
+// $9,854/mo, and one built on the months either side reads far too little. Neither is
+// what the owner spends.
+//
+// A category is LUMPY when its worst month is this many times its median. Measured, not
+// named: the code never decides that a category "is" discretionary, only that its spend
+// is uneven. On the real ledger the split is unambiguous -- Shopping 21.1x and misc fees
+// 9.2x, everything else at or under 3.2x.
+const LUMPY_RATIO = 4;
+// Below this many months a category has no shape worth judging.
+const LUMPY_MIN_MONTHS = 6;
+// How far back the prorated average is taken.
+const LUMPY_WINDOW = 12;
+
+const median = (xs: number[]) => {
+  if (!xs.length) return 0;
+  const a = [...xs].sort((x, y) => x - y);
+  const m = a.length >> 1;
+  return a.length % 2 ? a[m] : (a[m - 1] + a[m]) / 2;
+};
+
 // All the arithmetic lives in monthly_actuals_agg() -- the category group, the internal
 // transfers, the vendor precedent for unfiled rows. Doing it in SQL keeps it to one pass
 // and, just as importantly, sidesteps PostgREST's silent 1000-row cap: this used to be
@@ -41,9 +64,10 @@ Deno.serve(async (req) => {
     Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!
   );
 
-  const [agg, cov] = await Promise.all([
+  const [agg, cov, cats] = await Promise.all([
     supabase.rpc('monthly_actuals_agg'),
     supabase.rpc('monthly_coverage'),
+    supabase.rpc('monthly_cat_breakdown'),
   ]);
 
   if (agg.error) {
@@ -82,6 +106,31 @@ Deno.serve(async (req) => {
     return true;
   };
 
+  // Which categories are lumpy, and what each one averages over the long window.
+  // ⚠ `usd` from monthly_actuals_agg stays the anchor: the lumpy part is SUBTRACTED and
+  // the prorated part added back. Rebuilding the total from the breakdown would drop the
+  // vendor-precedent inference, which lives only in the aggregate.
+  const byCat: Record<string, Record<string, number>> = {};
+  const allYm = new Set<string>();
+  for (const r of ((cats.data ?? []) as Array<Record<string, unknown>>)) {
+    const cat = String(r.cat), ym = String(r.ym);
+    (byCat[cat] ??= {})[ym] = Number(r.usd) || 0;
+    allYm.add(ym);
+  }
+  const window = [...allYm].sort().slice(-LUMPY_WINDOW);
+  const lumpy: Record<string, number> = {};          // category -> prorated monthly figure
+  for (const [cat, months] of Object.entries(byCat)) {
+    const vals = window.map(ym => months[ym] ?? 0);
+    const present = vals.filter(v => v > 0).length;
+    if (present < LUMPY_MIN_MONTHS) continue;
+    const med = median(vals.filter(v => v > 0));
+    if (!(med > 0) || Math.max(...vals) < med * LUMPY_RATIO) continue;
+    lumpy[cat] = vals.reduce((a, b) => a + b, 0) / window.length;
+  }
+  const lumpyAvgTotal = Object.values(lumpy).reduce((a, b) => a + b, 0);
+  const lumpyThisMonth = (ym: string) =>
+    Object.keys(lumpy).reduce((a, cat) => a + (byCat[cat]?.[ym] ?? 0), 0);
+
   const num = (v: unknown) => Math.round((Number(v) || 0) * 100) / 100;
 
   const result = ((agg.data ?? []) as Array<Record<string, unknown>>)
@@ -112,6 +161,12 @@ Deno.serve(async (req) => {
         nTx:          c?.nTx ?? null,
         medianN:      c?.medianN ?? null,
         banksMissing: c?.banksMissing ?? null,
+        // The same month with its lumpy categories prorated over LUMPY_WINDOW instead of
+        // charged where they fell. This is the figure a BASELINE should average; `usd`
+        // remains what was actually spent that month. Both are reported, because the
+        // difference between them is itself worth seeing.
+        smoothedUsd: num(num(r.usd) - lumpyThisMonth(ym) + lumpyAvgTotal),
+        lumpyCats:   Object.keys(lumpy).sort(),
       };
     })
     .sort((a, b) => a.ym.localeCompare(b.ym));

@@ -1429,7 +1429,15 @@
     const usable = monthlyActuals.filter(r => r.complete !== false);
     if (!usable.length) return null;
     const last = usable.slice(-3);
-    const sum = last.reduce((s, r) => s + (+r.usd || 0), 0);
+    // ⚠ smoothedUsd, not usd. Some categories arrive in bursts — Shopping ran $9,257 in
+    // October 2026 against a $439 median — and a three-month window reports whatever it
+    // happened to catch: $9,854/mo with that month in it, far too little without. The
+    // edge function prorates the lumpy categories over twelve months and leaves `usd` as
+    // what was actually spent, which is what the PAST months need. A baseline is a
+    // forecast, so it takes the prorated figure. Falls back to `usd` against a copy of
+    // the function deployed before smoothedUsd existed.
+    const amt = r => (r.smoothedUsd != null ? +r.smoothedUsd : +r.usd) || 0;
+    const sum = last.reduce((s, r) => s + amt(r), 0);
     // Anything skipped that is NEWER than the oldest month we used — i.e. a month the
     // average would have reached had it been finished. Older gaps are not news.
     const skipped = monthlyActuals.filter(r => r.complete === false && r.ym > last[0].ym);

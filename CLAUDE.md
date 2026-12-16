@@ -24,7 +24,7 @@ reference.
    run §7 afterwards. Costs one file read; the alternative has cost far more.
 1. Run `_selfTest()` via Chrome MCP on the open Futuro tab (localhost:8765 or GitHub Pages)
 2. One call: `mcp__Claude_in_Chrome__javascript_tool` with `text: "_selfTest().summary"`
-3. If 56/56 passed → continue. If any fail → fix before touching anything else.
+3. If 59/59 passed → continue. If any fail → fix before touching anything else.
 
 **No browser available?** (remote/CI sessions) Run the suite headlessly with jsdom:
 ```bash
@@ -430,6 +430,16 @@ Each one is the fix for a real wrong answer given to the owner:
   (phone) takes the newer of cache and scenario. Two apps, two answers — MAP §1 violation.
   The desktop therefore dates the balance with its own cache's clock.
 
+## Standing instruction from the owner: do not ask about ORDER
+*"No me preguntes más el orden en que hacer las cosas, porque eso me obliga a intervenir
+inútilmente. Hacer las cosas y punto."* When several agreed items are open, do them all.
+Ask only about a decision whose answer CHANGES the work — a price, a threshold, a
+trade-off only he can settle — never about sequencing, and never to re-confirm something
+he has already said. He has told me twice; the second time he was annoyed, rightly.
+
+Corollary: when he has already given a figure ("Carhué de mínima $650.000"), it is a
+decision, not an opinion to check back on. Apply it.
+
 ## Pre-commit UI review (ALWAYS before committing any UI change)
 Before declaring a UI change done, scan for obvious gaps:
 1. **Branch parity** — if one conditional branch (e.g. `type=oneoff`) gets fields A+B, check every other branch has what it needs.
@@ -628,7 +638,7 @@ For any month: `Δ(liq + iliq)` should equal `income - expenses + mktGain`.
 At a manual exit: liq += net, iliq -= cv (which was snapped to manualPrice) → Δ = 0. ✓
 T12a/T12b regression tests enforce this.
 
-## Self-test suite — 56 assertions
+## Self-test suite — 59 assertions
 T1–T10: existing (yield, rent, property sale, market, inflation, ensureFields)
 T11/T11b: annual tooltip shows full annual amount
 T12a: manualPrice exit conserves net worth (Δ(liq+iliq) ≈ 0 at exit month)
@@ -645,6 +655,8 @@ T21a–f: property `salePrice` overrides appreciation, interpolates, conserves n
         and a sold property leaves the MONTHLY iliq total
 T22a–d: a stray `manualPrice` on an `auto` exit is ignored; a real `manual` exit still
         uses its price; both conserve net worth
+T23a–c: a property with no purchase price returns null rather than a number; the return
+        is proceeds minus what went in; `acquiredFor` never moves the projection
 
 **BASE fixture opts out of the new defaults** (`useMedianReturn:false`, `borrowRate:0`,
 `sellCostRate:0`, `propertyTaxRate:0`) so T1–T12 keep asserting raw engine mechanics.
@@ -708,6 +720,37 @@ been spent**. Future spend must therefore be `budget - _projActual(gastosCategor
 - The phone's per-cost field edits `budget`/`installTotal` only. It must NOT write
   `amount` as well: for installments the engine reads `budget || installTotal` and
   `amount` is a separate contractual figure, so writing all three collapses them.
+
+## What a property COST — `deal.acquiredFor` / `acquiredOn`
+`exit.basis` is what an asset is worth TODAY. What was PAID for it had nowhere to live at
+all, and that absence caused the three worst answers this app has given — a Gastos tag
+total ($104,448) used as Carhué's purchase price, wrong by $196,000, with nothing in the
+app able to contradict it.
+- ⚠ **A RECORD, not a simulation input.** `runSim()` never reads them: the money left the
+  account before the plan starts, so feeding it in would spend it twice. T23c guards it.
+- `dealReturn(deal)` returns `null` when there is no price — "no consta" has to be a state
+  the code can return, or someone infers one. `_dealBasisBlock` says so in amber.
+- Reform spend comes from Gastos (`_projActual`), and is never allowed to stand in for
+  what was paid. Two different numbers with two different owners (MAP §1).
+- On record today: **Carhué $304,000**, **Arcos $474,000**, both costs included.
+
+## Lumpy categories — the baseline is prorated, the past is not
+Some categories arrive in bursts. Shopping ran **$9,257 in October 2026 against a $439
+median**, so a three-month baseline reported $9,854/mo with that month in the window and
+far too little without it. Neither is what he spends.
+- `monthly_cat_breakdown()` gives per-category, per-month spend; `monthly-actuals`
+  decides which categories are lumpy (worst month ≥ `LUMPY_RATIO` × median, ≥6 months of
+  data) and returns **`smoothedUsd`** with those prorated over 12 months.
+- ⚠ **Lumpiness is MEASURED, never named.** The code never decides a category "is"
+  discretionary — that would be classifying on meaning, which the owner has forbidden. It
+  only observes that spend is uneven. The real split is unambiguous: Shopping 21.1×,
+  misc fees 9.2×, everything else ≤3.2×.
+- ⚠ **`usd` stays the anchor.** The lumpy part is subtracted and the prorated part added
+  back; rebuilding the total from the breakdown would drop the vendor-precedent inference,
+  which lives only in the aggregate.
+- ⚠ **Past months use `usd`; the baseline uses `smoothedUsd`.** `gastosSync()` replaces a
+  past month's modelled spend with what was ACTUALLY spent — smoothing it would misstate
+  history. `gastosAvg()` is a forecast, so it prorates. Measured effect: $9,854 → $7,632.
 
 ## Gastos actuals — `monthly-actuals` Edge Function
 Feeds the baseline "what do I actually spend" line for past months. Sums outflows whose
