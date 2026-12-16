@@ -2854,6 +2854,41 @@ function _propTaxThisMonth(props, dealAssets) {
   return t;
 }
 
+// ── What a property COST ────────────────────────────────────────
+// `exit.basis` is what an asset is worth TODAY. What was paid for it had nowhere to live
+// at all, which is why three separate answers about Carhué were wrong by $196,000 and
+// then by $350,000: a Gastos tag total got used as a purchase price, and nothing in the
+// app could contradict it. These two fields are that missing owner.
+//
+// ⚠ They are a RECORD, not a simulation input. runSim() never reads them: the money left
+// the account before the plan starts, so feeding it in would spend it twice. They exist
+// so a return can be computed at all, and so "no consta" is a state the app can show
+// instead of a number someone inferred.
+//   deal.acquiredFor  Number  — total paid, costs included
+//   deal.acquiredOn   'YYYY-MM'
+function dealReturn(deal) {
+  const paid = Number(deal && deal.acquiredFor);
+  if (!(paid > 0)) return null;                       // no consta — say so, never guess
+  const ex = deal.exit || {};
+  // Reform spend is what GASTOS measured against the budgets tagged to this deal. It is
+  // a flow and belongs here; it is never allowed to stand in for `paid`.
+  let reform = 0;
+  for (const e of (S.expenses || [])) {
+    if (e.dealId !== deal.id || !e.gastosCategory) continue;
+    reform += Math.max(_projActual(e.gastosCategory.trim().toLowerCase()) || 0,
+                       e.budget || e.installTotal || 0);
+  }
+  const [ey] = (ex.date || '2100-01').split('-').map(Number);
+  const simEndYear = (S.startYear || 2026) + (S.endAge || 87) - (S.startAge || 57);
+  const sells = ex.type && ex.type !== 'none' && ey <= simEndYear;
+  const proceeds = sells ? _dealNetProceeds(deal, ey) : 0;
+  const put = Math.round(paid + reform);
+  return { paid: Math.round(paid), reform: Math.round(reform), put,
+           proceeds: Math.round(proceeds), sells,
+           net: sells ? Math.round(proceeds - put) : null,
+           pct: sells && put > 0 ? Math.round((proceeds / put - 1) * 1000) / 10 : null };
+}
+
 // ── Deal cashflow helpers ──────────────────────────────────────
 function _dealNetProceeds(deal, exitYear) {
   const ex  = deal.exit    || {};
@@ -3966,6 +4001,36 @@ window._selfTest = function() {
     assert('T22d manual exit conserves net worth', man && near(man.dNW, 0, 500),
       man ? `dNW=${Math.round(man.dNW)}` : 'no exit');
   } catch(e) { err('T22 manualPrice guard', e.message); }
+
+  // ── T23: what a property COST is recorded, never inferred ───────────────────────
+  // The absence of this field caused the three worst answers this app has given: a
+  // Gastos tag total ($104,448) was used as Carhué's purchase price, wrong by $196,000,
+  // and nothing could contradict it. "No consta" has to be a state the code can return.
+  try {
+    const mk = (over) => ({ ...BASE, liquidBase: 900000, endAge: 62, monthlyExpenses: 0,
+      yieldRate: 0, yieldCurve: {}, expenses: [], incomes: [], properties: [], crashYears: 0,
+      deals: [{ id: 'd1', name: 'Casa', enabled: true, capital: { type: 'none' },
+                returns: { type: 'none', untilSale: false },
+                exit: { type: 'manual', date: '2029-06', basis: 300000,
+                        manualPrice: 650000, sellingCosts: 0 }, ...over }] });
+    const ret = (over) => { S = deepCopy({ ...BASE, ...mk(over) }); ensureFields();
+                            return dealReturn(S.deals[0]); };
+    assert('T23a no purchase price returns null, never a number',
+      ret({ deals: undefined }) === null || ret({}) === null, 'expected null');
+    S = deepCopy(mk({})); S.deals[0].acquiredFor = 304000; ensureFields();
+    const r = dealReturn(S.deals[0]);
+    assert('T23b return is proceeds minus what was put in',
+      r && r.put === 304000 && near(r.net, 346000, 2), r ? JSON.stringify(r) : 'null');
+    // ⚠ It is a RECORD: the plan must not spend it a second time.
+    const noCost = (() => { S = deepCopy(mk({})); ensureFields(); return runSim(); })();
+    S = deepCopy(mk({})); S.deals[0].acquiredFor = 304000;
+    S.deals[0].acquiredOn = '2025-07'; ensureFields();
+    const withCost = runSim();
+    assert('T23c acquiredFor never changes the projection',
+      near(noCost.monthly[noCost.monthly.length - 1].liq,
+           withCost.monthly[withCost.monthly.length - 1].liq, 1),
+      `sin=${Math.round(noCost.monthly[noCost.monthly.length-1].liq)} con=${Math.round(withCost.monthly[withCost.monthly.length-1].liq)}`);
+  } catch(e) { err('T23 acquisition cost', e.message); }
 
   const total = pass.length + fail.length;
   const summary = `_selfTest: ${pass.length}/${total} passed${fail.length ? '\nFAILED:\n  ' + fail.join('\n  ') : ''}`;
@@ -6931,6 +6996,28 @@ function _dealRetBlock(d) {
   </div>`;
 }
 
+// What was paid, and what the plan says that turns into. Rendered above Exit / Sale
+// because the return is a comparison between the two, and because an asset with no
+// purchase price must SAY so rather than quietly show nothing.
+function _dealBasisBlock(d) {
+  const r = dealReturn(d);
+  const on = (d.acquiredOn || '');
+  const line = r === null
+    ? `<div style="font-size:10px;color:#f59e0b;line-height:1.4">No purchase price on record, so no return can be computed for this asset. Anything quoted elsewhere would be inferred.</div>`
+    : `<div style="font-size:10px;color:#94a3b8;line-height:1.5">
+         ${fmtM(r.paid)} paid${r.reform ? ` + ${fmtM(r.reform)} of works` : ''} = <b>${fmtM(r.put)}</b> in.
+         ${r.sells
+            ? `Plan sells for ${fmtM(r.proceeds)} net → <b style="color:${r.net >= 0 ? '#16a34a' : '#dc2626'}">${r.net >= 0 ? '+' : '−'}${fmtM(Math.abs(r.net))}</b> (${r.pct > 0 ? '+' : ''}${r.pct}%).`
+            : 'No sale inside the plan, so nothing to compare it against yet.'}
+       </div>`;
+  return `<div class="deal-block">
+    <div class="deal-blk-title">What you paid</div>
+    <div class="deal-frow"><span class="deal-flbl">Price</span><input type="text" class="iamt" value="${fmtInput(d.acquiredFor || 0)}" onfocus="moneyFocus(this)" onblur="moneyBlur(this)" onchange="event.stopPropagation();upD('${d.id}','acquiredFor',parseNum(this.value));renderEvents();go()" onclick="event.stopPropagation()"><span class="deal-iunit">USD, costs included</span></div>
+    <div class="deal-frow"><span class="deal-flbl">When</span><input type="month" class="iamt" value="${on}" onchange="event.stopPropagation();upD('${d.id}','acquiredOn',this.value);renderEvents();go()" onclick="event.stopPropagation()"></div>
+    ${line}
+  </div>`;
+}
+
 function _dealExitBlock(d) {
   const ex = d.exit || {};
   const t = ex.type || 'none';
@@ -7388,7 +7475,7 @@ function _renderDealExpandCard(d) {
       <div class="deal-color-row">${_DEAL_COLORS.map(c=>`<div class="deal-swatch${d.color===c?' dsact':''}" style="background:${c}" title="${c}" onclick="event.stopPropagation();upD('${d.id}','color','${c}');renderEvents();go()"></div>`).join('')}</div>
     </div>
   </div>${subSections}
-  <div class="deal-body" style="padding:0;">${_dealExitBlock(d)}</div>
+  <div class="deal-body" style="padding:0;">${_dealBasisBlock(d)}${_dealExitBlock(d)}</div>
 </div>`;
 }
 
