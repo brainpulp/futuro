@@ -44,7 +44,7 @@ Both are idempotent (check before creating).
 
 ## Local dev
 ```
-node save-server.js       # port 3001, save scenarios.json + IBKR proxy
+node save-server.js       # port 3001, save scenarios.json (local only, gitignored: never commit it) + IBKR proxy
 npx http-server . -p 8765 # serve app
 ```
 
