@@ -285,6 +285,7 @@
   .sync.ok{color:var(--good);border-color:var(--good)}
   .sync.bad{color:var(--bad);border-color:var(--bad)}
   .sync.busy{opacity:.6}
+  button.sync{background:none;cursor:pointer;margin:0;width:auto;font-weight:inherit}
   /* Pull-to-refresh. position:fixed on purpose — it must never occupy layout space, or
      it would push every control down as it appears, mid-gesture. */
   .ptr{position:fixed;top:0;left:0;right:0;display:flex;align-items:center;
@@ -306,7 +307,7 @@
 <header>
   <h1>Futuro</h1>
   <div class="scen mono" id="scen">loading…</div>
-  <span class="sync" id="sync" title="Sync status">…</span>
+  <button type="button" class="sync" id="sync" title="Sync status">…</button>
 </header>
 <!-- Build stamp on the right, IBKR freshness on the left. Both are one short line and
      never wrap, so this row's height is fixed — it sits above every control, and a row
@@ -810,58 +811,30 @@
   }
 
   // ── cloud sync ────────────────────────────────────────────────
-  // Same `futuro_state` table as the desktop, over plain REST: this page ships no CDN,
-  // so there is no supabase-js to lean on. Credentials are read out of the engine frame
-  // rather than copied, so the repo keeps exactly one set.
-  let SB = null, deviceId = null;
+  // The engine frame owns the Supabase client, the sign-in and the merge rule (_cloud and
+  // _gate in index.html). This page only says what its edits are and shows the result, so
+  // the two apps cannot disagree about who is signed in or which copy wins.
+  let SB = null, cloud = null, gate = null;
   function sbInit() {
     try {
-      const cfg = JSON.parse(win.eval('JSON.stringify({url:SB_URL,key:SB_ANON})'));
-      if (cfg.url && cfg.key) SB = cfg;
-    } catch (e) { console.warn('engine exposes no supabase config', e); }
-    try {
-      deviceId = localStorage.getItem('futuro_sb_id');
-      if (!deviceId && window.crypto && crypto.randomUUID) {
-        deviceId = crypto.randomUUID();
-        localStorage.setItem('futuro_sb_id', deviceId);
-      }
-    } catch (e) { deviceId = null; }
-  }
-  const sbHeaders = () => ({ apikey: SB.key, Authorization: 'Bearer ' + SB.key });
-
-  // Mirrors index.html's sbLoad(): every device owns one row, so scenarios are merged
-  // by NAME with the newest version of each winning. A scenario created on the desktop
-  // is never lost just because the phone happened to save afterwards.
-  async function sbGet() {
-    if (!SB) return null;
-    const r = await fetch(SB.url + '/rest/v1/futuro_state?select=data,updated_at&order=updated_at.desc&limit=30',
-                          { headers: sbHeaders() });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    const rows = await r.json();
-    if (!rows.length) return null;
-    const byName = {};
-    let newest = null, newestAt = '';
-    rows.forEach(row => {
-      if (!row.data || !row.data.scenarios) return;
-      if (row.updated_at > newestAt) { newestAt = row.updated_at; newest = row.data; }
-      row.data.scenarios.forEach(sc => {
-        if (!byName[sc.name] || row.updated_at > byName[sc.name].at) byName[sc.name] = { sc, at: row.updated_at };
-      });
-    });
-    if (!newest) return null;
-    const scenarios = Object.values(byName).sort((a, b) => a.at < b.at ? 1 : -1).map(x => x.sc);
-    return { ...newest, scenarios, _at: newestAt };
-  }
-
-  async function sbPut(data) {
-    if (!SB || !deviceId) throw new Error('no cloud configured');
-    const r = await fetch(SB.url + '/rest/v1/futuro_state', {
-      method: 'POST',
-      headers: { ...sbHeaders(), 'Content-Type': 'application/json',
-                 Prefer: 'resolution=merge-duplicates,return=minimal' },
-      body: JSON.stringify({ id: deviceId, data, updated_at: new Date().toISOString() }),
-    });
-    if (!r.ok) throw new Error('HTTP ' + r.status + ' ' + (await r.text()).slice(0, 120));
+      cloud = win.eval('_cloud'); gate = win.eval('_gate');
+      SB = win.eval('_sb') ? { url: win.eval('SB_URL') } : null;
+      cloud.hooks = {
+        local: () => readOnly ? null : livePayload(),
+        adopt: p => {
+          clearTimeout(saveTimer);
+          adopt(p, 'cloud'); touched.clear(); edits = blank();
+          showSource(); applySaved(); gate.notice(document);
+          cloud.settle(livePayload()); persist();
+          // Signing in late: the personal totals were not loaded at boot.
+          if (!actuals) loadPersonal();
+        },
+        recover: sc => {
+          payload.scenarios = (payload.scenarios || []).concat([sc]);
+          renderScenPick(); persist();
+        },
+      };
+    } catch (e) { console.warn('engine exposes no cloud', e); }
   }
 
   function setSync(cls, text, title) {
@@ -872,7 +845,7 @@
   }
 
   // ── scenario sources, best first ──
-  let saved = null, source = '', payload = null, activeId = null, readOnly = false;
+  let saved = null, source = '', payload = null, activeId = null, readOnly = false, mode = 'local';
 
   function localPayload() {
     try {
@@ -930,20 +903,10 @@
         source = 'shared link'; readOnly = true; return;
       } catch (e) { console.warn('hash decode failed', e); }
     }
-    const ls = localPayload();
-    let cloud = null;
-    try { cloud = await sbGet(); }
-    catch (e) {
-      console.warn('cloud load failed', e);
-      setSync('bad', 'offline', 'Could not reach the cloud: ' + e.message);
-    }
-    const lsAt = ls && ls.savedAt ? Date.parse(ls.savedAt) : 0;
-    const cAt  = cloud && cloud._at ? Date.parse(cloud._at) : 0;
-    // The cloud wins only when STRICTLY newer — the same rule index.html applies, so the
-    // two apps can never disagree about which copy is authoritative.
-    if (cloud && cloud.scenarios.length && cAt > lsAt) adopt(cloud, 'cloud');
-    else if (ls && (ls.scenarios || []).length) adopt(ls, 'this device');
-    else if (cloud && cloud.scenarios.length) adopt(cloud, 'cloud');
+    const r = cloud ? await cloud.start(document, localPayload())
+                    : { payload: localPayload(), mode: 'local' };
+    mode = r.mode;
+    if (r.payload && (r.payload.scenarios || []).length) adopt(r.payload, mode === 'cloud' ? 'cloud' : 'this device');
     else {
       // ⚠ The built-in example is NOT the user's data, so it is read-only for exactly the
       // same reason a shared link is. Persisting it would push a demo scenario named
@@ -1010,8 +973,9 @@
     return datedNow(applyEdits(s));
   }
 
-  async function persist() {
-    if (!payload || readOnly) return;
+  // The whole payload with this session's edits in it.
+  function livePayload() {
+    if (!payload) return null;
     const data = materialize();
     let sc = (payload.scenarios || []).find(s => s.id === activeId);
     if (!sc) {
@@ -1022,15 +986,29 @@
     sc.data = data;
     payload.activeId = activeId;
     payload.savedAt = new Date().toISOString();
-    try { localStorage.setItem('futuro_scenarios', JSON.stringify(payload)); }
-    catch (e) { console.warn('localStorage write failed', e); }
-    if (!SB) { setSync('', 'on device', 'Saved here — no cloud configured'); return; }
-    try {
-      await sbPut(payload);
-      setSync('ok', 'synced', 'Saved and synced with the web app');
-    } catch (e) {
-      setSync('bad', 'offline', 'Saved on this device; cloud failed: ' + e.message);
+    return payload;
+  }
+
+  async function persist() {
+    if (!payload || readOnly) return;
+    const p = JSON.parse(JSON.stringify(livePayload()));
+    if (!cloud) {
+      try { localStorage.setItem('futuro_scenarios', JSON.stringify(p)); } catch (e) { console.warn(e); }
+      setSync('', 'on device', 'Saved here — no cloud configured'); return;
     }
+    cloud.store(p);
+    showSync(await cloud.save(p));
+  }
+
+  function showSync(st) {
+    if (st === 'ok' || st === 'same' || st === 'merged') setSync('ok', 'synced', 'Saved and synced with the web app');
+    else if (st === 'error') setSync('bad', 'offline', 'Saved on this device; cloud failed: ' + cloud.why);
+    else if (!SB) setSync('', 'on device', 'Saved here — no cloud configured');
+    else setSync('bad', 'entrar', 'Sin sesión: lo que cambies queda solo en este equipo. Tocá para entrar.');
+  }
+
+  function showSource() {
+    $('scen').textContent = source.length > 34 ? source.slice(0, 33) + '…' : source;
   }
 
   function renderScenPick() {
@@ -1330,8 +1308,9 @@
   async function loadActuals() {
     if (!SB) return;
     try {
-      const r = await fetch(SB.url + '/functions/v1/project-actuals',
-                            { headers: { Authorization: 'Bearer ' + SB.key } });
+      const headers = await cloud.headers();
+      if (!headers) return;            // signed out: these are personal totals
+      const r = await fetch(SB.url + '/functions/v1/project-actuals', { headers });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       actuals = await r.json();
     } catch (e) { console.warn('project actuals unavailable', e); }
@@ -1365,8 +1344,9 @@
     const chip = $('ibkrChip');
     if (chip) { chip.textContent = 'ibkr …'; chip.className = 'ibkrchip mono'; }
     try {
-      const r = await fetch(SB.url + '/functions/v1/get-ibkr-liquid',
-        { headers: { Authorization: 'Bearer ' + SB.key, apikey: SB.key } });
+      const headers = await cloud.headers();
+      if (!headers) throw new Error('entrá con tu cuenta');
+      const r = await fetch(SB.url + '/functions/v1/get-ibkr-liquid', { headers });
       const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
       if (typeof d.liquid !== 'number') throw new Error(d.error || 'no value returned');
@@ -1411,8 +1391,9 @@
   async function loadMonthlyActuals() {
     if (!SB) return;
     try {
-      const r = await fetch(SB.url + '/functions/v1/monthly-actuals',
-                            { headers: { Authorization: 'Bearer ' + SB.key } });
+      const headers = await cloud.headers();
+      if (!headers) return;
+      const r = await fetch(SB.url + '/functions/v1/monthly-actuals', { headers });
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const rows = await r.json();
       if (Array.isArray(rows)) monthlyActuals = rows.slice().sort((a, b) => a.ym < b.ym ? -1 : 1);
@@ -2658,12 +2639,27 @@
     ).observe($('head'));
   }
 
+  document.addEventListener('visibilitychange', () => {
+    if (booted && !readOnly && cloud && document.visibilityState === 'visible') cloud.refresh();
+  });
+  $('sync').addEventListener('click', () => { if (gate && SB && !readOnly) gate.account(document); });
+
+  // Personal totals, for a sign-in that happens after boot.
+  async function loadPersonal() {
+    await Promise.all([loadActuals(), loadMonthlyActuals()]);
+    const gotProj = injectActuals();
+    renderSpendSrc();
+    const gotSpend = useGastosSpend && applyGastosSpend();
+    if (gotProj || gotSpend) { renderExpenses(); render(true); }
+  }
+
   // ── go ──
   ready.then(async () => {
     sbInit();
     setSync('busy', 'loading…');
     await loadScenario();
-    $('scen').textContent = source.length > 34 ? source.slice(0, 33) + '…' : source;
+    showSource();
+    if (gate && !readOnly) gate.notice(document);
     $('src').textContent = 'Scenario from ' + source +
       '. Everything is simulated on this device with the same engine as the desktop app. ' +
       (readOnly
@@ -2677,6 +2673,8 @@
     applySaved();
     renderSpendSrc();
     if (useGastosSpend && applyGastosSpend()) { syncLabels(); }
+    // What opening did to the scenario is not an edit — see settle() in index.html.
+    if (cloud && !readOnly) cloud.settle(livePayload());
     booted = true;                       // from here on, edits persist
     // If they arrived after the deadline, apply them and re-run.
     actualsReady.then(() => {
@@ -2686,8 +2684,9 @@
       if (gotProj || gotSpend) { renderExpenses(); render(true); }
     });
     if (readOnly) setSync('', 'preview', 'Not your saved plan — nothing is written');
-    else if (!SB) setSync('', 'on device', 'Saved here — no cloud configured');
-    else if ($('sync').textContent === 'loading…') setSync('ok', 'synced', 'Up to date with the web app');
+    else if ($('sync').textContent === 'loading…') {
+      showSync(!SB ? 'off' : mode === 'cloud' ? 'same' : mode === 'offline' ? 'error' : 'off');
+    }
   }).catch(e => {
     fail('Engine unavailable', e.message + ' — open this page from the same site as index.html.');
     $('src').textContent = '';

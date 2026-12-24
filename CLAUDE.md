@@ -238,15 +238,10 @@ reports them side by side (`#mcFlex`), because fixed spending is the pessimistic
   spending problem.
 
 ### mobile.html ↔ cloud sync
-Edits autosave (700 ms debounce) to localStorage **and** upsert into the same
-`futuro_state` table the desktop uses, so the two apps round-trip.
-- Talks to PostgREST with plain `fetch` — no supabase-js, because this page ships no CDN.
-  `SB_URL`/`SB_ANON` are read out of the engine frame (`win.eval`), never copied, so the
-  repo holds one set of credentials.
-- Each device owns one row keyed by `localStorage.futuro_sb_id`; loading merges rows by
-  scenario NAME keeping the newest, exactly like index.html's `sbLoad()`. The cloud wins
-  only when **strictly newer** than localStorage — same tie-break as the desktop, so the
-  two can never disagree about which copy is authoritative.
+Edits autosave (700 ms debounce) to localStorage **and** to the one `futuro_state` row both
+apps share. ⚠ Sign-in, session, merge and saving live in index.html's `_cloud` / `_gate`
+(see "Sign-in and cloud" below); the phone reaches them through the engine frame and only
+supplies `cloud.hooks` (`local` / `adopt` / `recover`). Never give it a second client.
 - ⚠ **Saving uses `materialize()`, NOT `readControls()`.** `readControls()` flattens
   `expMultiplier`, `expenseCurve` and `yieldCurve` so the phone's sliders are the whole
   story — correct for simulating, catastrophic if persisted, since it would wipe a baked
@@ -671,6 +666,30 @@ passes it. Never assert on a fixed early month in the start year.
 - **Tagged sub-items migration**: eventually move tagged S.expenses/S.incomes into deal's own Out/Returns blocks so every deal is self-contained. Not urgent — tagged pattern still works.
 - **Gastos spend tracking in Out block**: `_dealCapBlock` has a progress bar vs Gastos actuals. Not yet ported to `_renderDealSubItem`.
 
+## Sign-in and cloud — `_cloud` and `_gate` (index.html)
+Since 2026-12-24 the cloud needs a session: once per device, by e-mail link or Google. Both
+apps use the same two objects, and the session key is shared with Gastos (same origin), so
+being signed into Gastos in a browser signs you into Futuro there.
+- **One row per user** (`id` = user id), not one per device. ⚠ So saves are CONDITIONAL on
+  `updated_at` being the one last seen; otherwise `_reconcile()` merges per scenario id and
+  the local loser goes to `localStorage.futuro_recuperables`, offered back from the account
+  panel. Anything else that edits `futuro_state.data` MUST bump `updated_at`.
+- ⚠ **Opening is not an edit.** `_applyScenarios` normalises the active scenario;
+  `settle()` records that form as equivalent to the cloud's. Without it, opening the desktop
+  rewrote the row and bounced the phone's next edit as a conflict.
+- ⚠ **Nothing is saved before `_loaded`.** Under the sign-in screen `SCENARIOS` is `[]` and
+  following the link unloads the page: the unload saver would empty the device.
+- ⚠ **SIGNED_OUT never clears localStorage**, and sign-out uses `scope: 'local'` (the default
+  signs out every device).
+- ⚠ `shouldCreateUser: false` in the app is not a lock: anyone can still register against
+  the Auth API. Authorisation has to name the owner, never just "authenticated".
+- An iOS home-screen app cannot receive the e-mail link (it opens in Safari, a separate
+  storage), hence the "paste the copied link" box, which posts its token to `verifyOtp`.
+- The edge functions with personal totals are called with `_cloud.headers()` and skipped
+  when signed out. `market-outlook` stays public.
+- Other callers of those functions: the iPhone Scriptable widget (`get-ibkr-liquid`) and the
+  monthly inspection task (REST + both actuals). Both must move to a key before anon closes.
+
 ## Persistence
 - localStorage key: `futuro_scenarios`
 - Supabase: project `fnzdkqrkranedtgysqcf` (**gastos**), table `futuro_state`
@@ -679,11 +698,12 @@ passes it. Never assert on a fixed early month in the start year.
     crossed the free-tier cap of two, so alphabiotec was auto-paused and sync died
     **silently** — the app kept serving localStorage, so nothing looked broken.
     Never split them back apart.
-  - `futuro_state` is the only anon-readable table in gastos. Everything else is
+  - ⚠ `futuro_state` is STILL readable and writable by anon until the final lock is applied
+    (after every device has signed in). It is the only such table in gastos. Everything else is
     `auth.uid() = user_id`, and the app reads actuals through Edge Functions
     (`/functions/v1/monthly-actuals`, `/functions/v1/project-actuals`), never
     PostgREST — so anon has no path to `transactions`. Verified with `set local role anon`.
-- `saveActive()` → deepCopy(S) into SCENARIOS → lsSave() → sbSave()
+- `saveActive()` → deepCopy(S) into SCENARIOS → lsSave() → `_cloud.store()` + `_cloud.save()`
 
 ## Gastos actuals — `project_actuals_agg()`
 `renderProjectBudgets()` compares budgeted project costs against this function, via the
