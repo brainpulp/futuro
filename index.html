@@ -1124,26 +1124,8 @@ body[data-theme="graphite"] .add-deal-btn:hover { background: #21262d; color: #e
     <span id="sbadge" class="sbadge ok">saved</span>
     <!-- Cloud auth button + dropdown -->
     <div style="position:relative;display:inline-block;margin-right:6px;">
-      <button id="auth-cloud-btn" onclick="_toggleAuthPanel()" title="Sign in to sync across devices"
-        style="background:none;border:none;cursor:pointer;font-size:11px;font-weight:600;font-family:'SF Mono',Menlo,monospace;padding:2px 6px;color:#aaa;border-radius:4px;white-space:nowrap;">☁&thinsp;sign in</button>
-      <div id="auth-panel" style="display:none;position:absolute;top:28px;right:0;z-index:1000;background:#fff;border:1px solid #e2e8f0;border-radius:10px;box-shadow:0 4px 20px rgba(0,0,0,0.13);padding:16px;min-width:240px;font-family:system-ui,sans-serif;">
-        <div id="auth-out-section">
-          <div style="font-size:12px;font-weight:700;color:#374151;margin-bottom:8px;">☁ Sync across devices</div>
-          <div style="font-size:11px;color:#6b7280;margin-bottom:10px;">Sign in once — scenarios persist everywhere.</div>
-          <input id="auth-email-inp" type="email" placeholder="you@email.com"
-            style="width:100%;box-sizing:border-box;font-size:12px;padding:6px 9px;border:1px solid #d1d5db;border-radius:6px;margin-bottom:8px;outline:none;"
-            onkeydown="if(event.key==='Enter')_sendMagicLink()">
-          <button id="auth-send-btn" onclick="_sendMagicLink()"
-            style="width:100%;font-size:12px;font-weight:600;padding:7px;background:#1a8c5f;color:#fff;border:none;border-radius:6px;cursor:pointer;">Send magic link</button>
-        </div>
-        <div id="auth-in-section" style="display:none;">
-          <div style="font-size:12px;font-weight:700;color:#374151;margin-bottom:6px;">☁ Signed in</div>
-          <div style="font-size:11px;color:#6b7280;margin-bottom:10px;" id="auth-in-email"></div>
-          <button onclick="_signOut()"
-            style="font-size:11px;padding:5px 10px;background:none;border:1px solid #d1d5db;border-radius:5px;cursor:pointer;color:#6b7280;">Sign out</button>
-        </div>
-        <div id="auth-msg" style="font-size:11px;color:#6b7280;margin-top:8px;min-height:16px;"></div>
-      </div>
+      <button id="auth-cloud-btn" onclick="_gate.account(document)" title="Tu cuenta"
+        style="background:none;border:none;cursor:pointer;font-size:11px;font-weight:600;font-family:'SF Mono',Menlo,monospace;padding:2px 6px;color:#aaa;border-radius:4px;white-space:nowrap;">☁&thinsp;entrar</button>
     </div>
     <span id="gastos-badge" title="Gastos actuals not loaded" onclick="gastosSync()" style="font-size:10px;color:#aaa;cursor:pointer;margin-right:6px;font-family:'SF Mono',Menlo,monospace;" title="Click to reload gastos actuals">gastos…</span>
     <!-- How old the cash figure is. The button's tooltip only says this on hover AND only
@@ -1525,16 +1507,6 @@ body[data-theme="graphite"] .add-deal-btn:hover { background: #21262d; color: #e
               style="background:#f1f3f9;border:1px solid #e0e6ed;border-radius:6px;padding:0 10px;height:30px;cursor:pointer;font-size:12px;color:#697386;flex-shrink:0;">show</button>
           </div>
         </div>
-        <div style="margin-top:8px;">
-          <label class="lbl">Cloud sync ID <span style="font-weight:400;color:#aaa;">(paste this on another device to share your data)</span></label>
-          <div style="display:flex;gap:6px;align-items:center;">
-            <input type="text" id="sb-id-input" style="flex:1;font-family:'SF Mono',Menlo,monospace;font-size:11px;" placeholder="auto-generated">
-            <button onclick="applySbId()"
-              style="background:#f1f3f9;border:1px solid #e0e6ed;border-radius:6px;padding:0 10px;height:30px;cursor:pointer;font-size:12px;color:#697386;flex-shrink:0;">apply</button>
-            <button onclick="navigator.clipboard.writeText(document.getElementById('sb-id-input').value)"
-              style="background:#f1f3f9;border:1px solid #e0e6ed;border-radius:6px;padding:0 10px;height:30px;cursor:pointer;font-size:12px;color:#697386;flex-shrink:0;">copy</button>
-          </div>
-        </div>
       </div>
     </div>
 
@@ -1729,157 +1701,556 @@ const SB_URL  = GASTOS_URL;   // same project — see note above
 const SB_ANON = GASTOS_ANON;
 const _currentYM  = new Date().toISOString().slice(0, 7); // "YYYY-MM" — months before this use gastos actuals
 const SB_ID_KEY = 'futuro_sb_id';
-const _sb = (typeof supabase !== 'undefined') ? supabase.createClient(SB_URL, SB_ANON) : null;
+// detectSessionInUrl is off because mobile.html has no client of its own: both pages read
+// the return link through _gate, so there is one code path.
+const _sb = (typeof supabase !== 'undefined')
+  ? supabase.createClient(SB_URL, SB_ANON, { auth: { detectSessionInUrl: false } }) : null;
 
-let _authUser = null; // set by onAuthStateChange when user signs in via magic link
+let _authUser = null;   // the signed-in user, or null
 
-function getSbId() {
-  if (_authUser) return _authUser.id; // stable across devices when signed in
-  let id = localStorage.getItem(SB_ID_KEY);
-  if (!id) { id = crypto.randomUUID(); localStorage.setItem(SB_ID_KEY, id); }
-  return id;
-}
+const _deadline = (p, ms, what) => Promise.race([
+  p, new Promise((_, rej) => setTimeout(() => rej(new Error((what || 'red') + ': sin respuesta')), ms)),
+]);
 
-// Wire up auth state changes as soon as _sb is ready
-if (_sb) {
-  _sb.auth.getSession().then(({ data }) => {
-    _authUser = data.session?.user ?? null;
-    _updateAuthUI();
-  });
-  _sb.auth.onAuthStateChange(async (event, session) => {
-    const wasSignedIn = !!_authUser;
-    _authUser = session?.user ?? null;
-    _updateAuthUI();
-    if (event === 'SIGNED_IN' && !wasSignedIn) {
-      // First login this session: migrate anon data to auth row then reload
-      await _migrateAnonToAuth();
-      localStorage.removeItem(LS_KEY); // force Supabase reload
-      loadScenarios();
-    }
-    if (event === 'SIGNED_OUT') {
-      localStorage.removeItem(LS_KEY);
-      loadScenarios();
-    }
-  });
-}
+// ── CLOUD ─────────────────────────────────────────────────────
+// Shared by both apps: mobile.html reaches these two objects through the engine frame, so
+// there is one sign-in, one session and one merge rule.
+//
+// Every device signs in as the same user and shares ONE futuro_state row (id = user id).
+// ⚠ That makes overwriting the danger. Before, each device had a row of its own and a stale
+// tab could only spoil its own copy. So a write is conditional on the row still being the
+// one this device last saw (`updated_at`), and when it is not, _reconcile() merges by
+// scenario. Whatever loses is KEPT on the device (_KEPT) and offered back; nothing is
+// dropped quietly.
+// ⚠ Anything else that edits futuro_state.data must also bump updated_at, or the next
+// device to save will not notice the edit and will overwrite it.
+const _KEPT = 'futuro_recuperables';
 
-async function _migrateAnonToAuth() {
-  if (!_authUser || !_sb) return;
-  const anonId = localStorage.getItem(SB_ID_KEY);
-  if (!anonId || anonId === _authUser.id) return;
-  try {
-    // Check if auth row already has data — don't clobber it
-    const { data: authRow } = await _sb.from('futuro_state').select('data').eq('id', _authUser.id).single();
-    if (authRow?.data?.scenarios?.length > 0) return;
-    // Copy anon row into auth row
-    const { data: anonRow } = await _sb.from('futuro_state').select('data').eq('id', anonId).single();
-    if (anonRow?.data) {
-      await _sb.from('futuro_state').upsert({ id: _authUser.id, data: anonRow.data, updated_at: new Date().toISOString() });
-    }
-  } catch(e) { console.warn('Migration error', e); }
-}
-
-async function _sendMagicLink() {
-  const email = document.getElementById('auth-email-inp')?.value?.trim();
-  if (!email || !_sb) return;
-  const btn = document.getElementById('auth-send-btn');
-  if (btn) { btn.disabled = true; btn.textContent = 'Sending…'; }
-  const { error } = await _sb.auth.signInWithOtp({ email, options: { shouldCreateUser: true } });
-  if (btn) { btn.disabled = false; btn.textContent = 'Send link'; }
-  if (error) {
-    document.getElementById('auth-msg').textContent = 'Error: ' + error.message;
-  } else {
-    document.getElementById('auth-msg').textContent = '✓ Link sent! Check your email.';
-    document.getElementById('auth-email-inp').value = '';
+const _canon = v => Array.isArray(v) ? v.map(_canon)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, _canon(v[k])])) : v;
+function _hash(str) {
+  let a = 0xdeadbeef, b = 0x41c6ce57;
+  for (let i = 0; i < str.length; i++) {
+    const c = str.charCodeAt(i);
+    a = Math.imul(a ^ c, 2654435761); b = Math.imul(b ^ c, 1597334677);
   }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+// startAge / startYear are derived from today's date on every load, so they are not edits.
+function _scSig(sc) {
+  const d = { ...(sc.data || {}) };
+  delete d.startAge; delete d.startYear;
+  return _hash(JSON.stringify(_canon({ name: sc.name, data: d })));
+}
+const _sigs = list => Object.fromEntries((list || []).map(s => [s.id, _scSig(s)]));
+
+// Three-way merge by scenario id. `base` is what this device last saw in the cloud.
+// Pure: returns the payload to show and the local versions that did not make it.
+function _reconcile(local, cloud, base) {
+  const L = (local && local.scenarios) || [], C = cloud.scenarios || [], kept = [];
+  // First sign-in here: nothing says which copy is newer (savedAt is re-stamped by merely
+  // opening the page), so the cloud is shown and every differing local version is kept.
+  if (!base || !L.length) {
+    const have = new Set(C.map(_scSig));
+    L.forEach(l => { if (!have.has(_scSig(l))) kept.push(l); });
+    return { payload: { ...cloud }, kept };
+  }
+  // `seen` is the same scenarios after this app opened them: see settle().
+  const was = base.sigs || {}, seen = base.seen || {}, out = [];
+  C.forEach(c => {
+    const l = L.find(s => s.id === c.id), cs = _scSig(c);
+    const same = s => s === was[c.id] || s === seen[c.id];
+    if (!l) { if (was[c.id] !== cs) out.push(c); return; }   // unchanged there, deleted here
+    const ls = _scSig(l);
+    if (ls === cs || same(ls)) out.push(c);
+    else if (cs === was[c.id]) out.push(l);
+    else { kept.push(l); out.push(c); }                      // edited in both places
+  });
+  L.forEach(l => {
+    if (C.some(c => c.id === l.id)) return;
+    if (!was[l.id]) out.push(l);                             // new here
+    else if (was[l.id] !== _scSig(l) && seen[l.id] !== _scSig(l)) kept.push(l);         // deleted there, edited here
+  });
+  const list = out.length ? out : C;
+  return { payload: { ...cloud, prefs: local.prefs || cloud.prefs, scenarios: list,
+    activeId: list.some(s => s.id === local.activeId) ? local.activeId : cloud.activeId }, kept };
 }
 
-async function _signOut() {
-  if (!_sb) return;
-  await _sb.auth.signOut();
+const _cloud = {
+  ok: false,          // the row has been read (or claimed), so saving is safe
+  empty: false,       // signed in, but this account has no scenarios
+  base: null,         // { uid, at, sigs, all, seen, seenAll } — the cloud as last seen here
+  hooks: null,        // { local(), adopt(payload), recover(scenario) } from each app
+  _last: null, _q: Promise.resolve(),
+
+  user() { return _authUser; },
+
+  // A saved session exists even if it could not be refreshed (no signal). Not the same as
+  // signed out, and must not send you back to the sign-in screen.
+  stored() {
+    try { return !!localStorage.getItem('sb-' + new URL(SB_URL).hostname.split('.')[0] + '-auth-token'); }
+    catch (e) { return false; }
+  },
+
+  async session() {
+    if (!_sb) return null;
+    const { data } = await _deadline(_sb.auth.getSession(), 8000, 'sesión');
+    _authUser = data.session ? data.session.user : null;
+    _updateAuthUI();
+    return data.session;
+  },
+
+  // For the edge functions that return personal totals. null = signed out: do not call.
+  async headers() {
+    try {
+      const s = await this.session();
+      return s ? { Authorization: 'Bearer ' + s.access_token, apikey: SB_ANON } : null;
+    } catch (e) { return null; }
+  },
+
+  // The only writer of LS_KEY. `_base` travels INSIDE the payload so the two can never come
+  // from different tabs.
+  store(payload) {
+    this._last = payload;
+    try { localStorage.setItem(LS_KEY, JSON.stringify({ ...payload, _base: this.base })); return true; }
+    catch (e) { console.error('localStorage save failed', e); return false; }
+  },
+
+  _setBase(cloud) {
+    this.base = { uid: _authUser.id, at: cloud._at, sigs: _sigs(cloud.scenarios), all: this._all(cloud) };
+  },
+  // Scenarios only. Which one is on screen, the zoom or a cached Monte Carlo are not worth a
+  // write that could collide with an edit; they travel along with the next real change.
+  _all(p) { return _hash(JSON.stringify(_canon(_sigs(p.scenarios)))); },
+
+  async _row(id) {
+    const { data, error } = await _deadline(
+      _sb.from('futuro_state').select('data,updated_at').eq('id', id).maybeSingle(), 8000, 'nube');
+    if (error) throw new Error(error.message);
+    return data && data.data && (data.data.scenarios || []).length ? { ...data.data, _at: data.updated_at } : null;
+  },
+
+  // Read the cloud and merge this device into it.
+  async open(local) {
+    const uid = _authUser.id;
+    const base = this.base && this.base.uid === uid ? this.base : null;
+    const cloud = await this._row(uid);
+    if (!cloud) { this.ok = false; this.empty = true; return { payload: local, empty: true, kept: [] }; }
+    const r = _reconcile(local, cloud, base);
+    if (!base) {
+      // This device's pre-sign-in row. Unreadable once the table is locked, hence now.
+      try {
+        const old = localStorage.getItem(SB_ID_KEY);
+        const row = old && old !== uid ? await this._row(old) : null;
+        if (row) {
+          const have = new Set([...cloud.scenarios, ...r.kept].map(_scSig));
+          row.scenarios.forEach(s => { if (!have.has(_scSig(s))) r.kept.push(s); });
+        }
+      } catch (e) { console.warn('old device row unavailable', e.message); }
+    }
+    this.keep(r.kept);          // throws if it cannot be stored: then nothing is replaced
+    this._setBase(cloud);
+    this.ok = true; this.empty = false;
+    const { _at, _base, ...payload } = r.payload;
+    this._taken = _sigs(payload.scenarios);
+    return { payload, kept: r.kept };
+  },
+
+  // Use an account with no scenarios on purpose; the next save creates its row.
+  claim() {
+    this.base = { uid: _authUser.id, at: null, sigs: {}, all: '' };
+    this.ok = true; this.empty = false;
+  },
+
+  // → 'ok' | 'same' | 'merged' | 'off' | 'empty' | 'error'
+  save(payload) {
+    const run = () => this._save(payload).catch(e => {
+      console.warn('cloud save failed', e); this.why = e.message; return 'error';
+    }).then(st => { this.state = st; _updateAuthUI(); return st; });
+    return (this._q = this._q.then(run, run));
+  },
+
+  async _save(payload) {
+    if (!_sb || !_authUser) return 'off';
+    if (this.empty) return 'empty';
+    if (!this.ok || !this.base || this.base.uid !== _authUser.id) return this._merge();
+    const { _base, _at, _sbUpdatedAt, ...data } = payload;
+    if (!(data.scenarios || []).length) return 'off';
+    const all = this._all(data);
+    if (all === this.base.all || all === this.base.seenAll) return 'same';   // write nothing
+    const now = new Date().toISOString(), id = _authUser.id;
+    const t = _sb.from('futuro_state');
+    const q = this.base.at === null
+      ? t.insert({ id, data, updated_at: now }).select('updated_at')
+      : t.update({ data, updated_at: now }).eq('id', id).eq('updated_at', this.base.at).select('updated_at');
+    const { data: rows, error } = await _deadline(q, 15000, 'nube');
+    if (error && error.code !== '23505') throw new Error(error.message);
+    if (error || !rows.length) return this._merge();       // another device saved first
+    this.base = { uid: id, at: rows[0].updated_at, sigs: _sigs(data.scenarios), all };
+    if (this._last) this.store(this._last);
+    return 'ok';
+  },
+
+  // Opening a scenario normalises it (defaults filled in, old shapes migrated, cached IBKR
+  // balance). ⚠ That is not an edit. Saved as one, merely opening the desktop would rewrite
+  // the row and turn the phone's next real edit into a conflict. So the opened form is
+  // recorded as equivalent to the cloud's, for every scenario the merge took from there.
+  settle(live) {
+    if (!this.ok || !this.base || !live) return;
+    const from = this.base.sigs, taken = this._taken || {}, seen = {};
+    live.scenarios.forEach(s => { if (taken[s.id] && taken[s.id] === from[s.id]) seen[s.id] = _scSig(s); });
+    this.base.seen = seen;
+    const clean = live.scenarios.length === Object.keys(from).length
+      && live.scenarios.every(s => seen[s.id]);
+    this.base.seenAll = clean ? this._all(live) : null;
+    this.store(live);
+  },
+
+  // Back to a page left open: pick up what another device saved before editing on top.
+  refresh() {
+    const run = async () => {
+      if (!_sb || !this.hooks || !this.ok || !_authUser || !this.base.at) return;
+      const { data } = await _deadline(_sb.from('futuro_state').select('updated_at').eq('id', _authUser.id).maybeSingle(), 8000);
+      if (data && data.updated_at !== this.base.at) await this._merge();
+    };
+    return (this._q = this._q.then(run, run).catch(e => console.warn('refresh skipped', e.message)));
+  },
+
+  async _merge() {
+    if (!this.hooks) return 'off';
+    const r = await this.open(this.hooks.local());
+    if (r.empty) return 'empty';
+    this.store(r.payload);
+    this.hooks.adopt(r.payload);
+    return 'merged';   // adopt() ends in a save, which uploads whatever was only here
+  },
+
+  // ── local versions that differ from the cloud ──
+  kept() { try { return JSON.parse(localStorage.getItem(_KEPT)) || []; } catch (e) { return []; } },
+  keep(list) {
+    if (!list.length) return;
+    const all = this.kept(), have = new Set(all.map(k => k.sig));
+    list.forEach(sc => {
+      const sig = _scSig(sc);
+      if (!have.has(sig)) { have.add(sig); all.push({ sig, at: new Date().toISOString(), sc, seen: false }); }
+    });
+    localStorage.setItem(_KEPT, JSON.stringify(all));
+  },
+  recover(sig) {
+    const all = this.kept(), k = all.find(x => x.sig === sig);
+    if (!k) return;
+    this.hooks.recover({ ...deepCopy(k.sc), id: 'sc_' + Date.now(),
+      name: (k.sc.name || 'Escenario').trim() + ' (de este equipo)' });
+    k.done = true; k.seen = true;
+    localStorage.setItem(_KEPT, JSON.stringify(all));
+  },
+
+  // Sign in if needed, then return what the app should show.
+  // → { payload, mode: 'cloud' | 'offline' | 'local' }
+  async start(doc, local) {
+    this.base = (local && local._base) || null;
+    if (!_sb) return { payload: local, mode: 'local' };
+    for (;;) {
+      const how = await _gate.require(doc, !!(local && (local.scenarios || []).length));
+      if (how !== 'in') return { payload: local, mode: how };
+      let r;
+      try { r = await this.open(local); }
+      catch (e) { console.warn('cloud load failed', e); this.why = e.message; return { payload: local, mode: 'offline' }; }
+      if (!r.empty) return { payload: r.payload, mode: 'cloud' };
+      if (await _gate.emptyAccount(doc)) { this.claim(); return { payload: local, mode: 'cloud' }; }
+      await this.signOut();
+    }
+  },
+
+  // ⚠ scope 'local'. The default signs out every device, and Gastos too.
+  async signOut() {
+    try { await _deadline(_sb.auth.signOut({ scope: 'local' }), 8000); } catch (e) { console.warn(e); }
+    _authUser = null; this.ok = false; this.empty = false;
+  },
+};
+
+// ── SIGN-IN SCREEN ────────────────────────────────────────────
+// Drawn into whichever document is passed: index.html's own, or mobile.html's.
+const _gate = {
+  _css: `
+  .fgate{position:fixed;inset:0;z-index:100000;background:#f6f7fb;color:#131a27;overflow:auto;display:flex;
+    padding:max(24px,env(safe-area-inset-top)) 20px 24px;font:16px/1.45 -apple-system,BlinkMacSystemFont,'Segoe UI',system-ui,sans-serif}
+  .fgate.pop{background:rgba(10,14,24,.55)}
+  .fgate *{box-sizing:border-box}
+  .fgate .bx{margin:auto;width:100%;max-width:400px;background:#fff;border:1px solid #e4e8f0;border-radius:16px;
+    padding:26px 22px;box-shadow:0 6px 30px rgba(16,24,40,.10)}
+  .fgate h1{font-size:22px;line-height:1.2;margin:0 0 8px;font-weight:750}
+  .fgate p{margin:0 0 16px;color:#55607a;font-size:15px}
+  .fgate label{display:block;font-size:13px;font-weight:650;margin:0 0 6px}
+  .fgate input{width:100%;font:inherit;padding:12px 13px;border:1px solid #c9d0de;border-radius:10px;background:#fff;color:#131a27;margin:0 0 10px}
+  .fgate button{width:100%;font:inherit;font-weight:650;padding:12px;min-height:46px;border-radius:10px;border:1px solid #c9d0de;
+    background:#fff;color:#131a27;cursor:pointer;margin:0 0 10px}
+  .fgate button.p{background:#12724c;border-color:#12724c;color:#fff}
+  .fgate button.t{border:0;background:none;color:#55607a;font-weight:500;font-size:14px;text-decoration:underline;margin:6px 0 0}
+  .fgate button:disabled{opacity:.6;cursor:default}
+  .fgate input:focus-visible,.fgate button:focus-visible,.fgate summary:focus-visible{outline:3px solid #3b82f6;outline-offset:2px}
+  .fgate .or{text-align:center;color:#6b7690;font-size:13px;margin:4px 0 12px}
+  .fgate .ms{font-size:14px;margin:0 0 12px;padding:10px 12px;border-radius:10px;background:#e8f5ee;color:#0b5135}
+  .fgate .ms.e{background:#fdecec;color:#9b1c1c}
+  .fgate details{border-top:1px solid #e4e8f0;padding-top:12px;margin-top:8px;font-size:14px}
+  .fgate summary{cursor:pointer;font-weight:650}
+  .fgate details p{font-size:14px;margin:8px 0 10px}
+  .fgate .kp{display:flex;gap:10px;align-items:center;border-top:1px solid #e4e8f0;padding:10px 0;font-size:14px}
+  .fgate .kp span{flex:1;min-width:0;overflow-wrap:anywhere}.fgate .kp small{display:block;color:#55607a}
+  .fgate .kp button{width:auto;min-height:44px;padding:8px 12px;margin:0;font-size:14px}
+  .fgate-n{position:fixed;left:12px;right:12px;bottom:max(12px,env(safe-area-inset-bottom));z-index:99999;margin:auto;max-width:460px;
+    background:#131a27;color:#fff;border-radius:12px;padding:12px 14px;font:14px/1.4 -apple-system,'Segoe UI',system-ui,sans-serif;
+    display:flex;gap:10px;align-items:center;box-shadow:0 6px 24px rgba(0,0,0,.3)}
+  .fgate-n span{flex:1}.fgate-n button{font:inherit;font-weight:650;min-height:44px;padding:8px 12px;border-radius:8px;border:1px solid #56607a;background:none;color:#fff;cursor:pointer}
+  @media (prefers-color-scheme:dark){
+    .fgate.dk{background:#0f1420;color:#e8ecf4}.fgate.dk.pop{background:rgba(0,0,0,.6)}
+    .fgate.dk .bx{background:#171e2e;border-color:#26304a}.fgate.dk p,.fgate.dk button.t,.fgate.dk .kp small,.fgate.dk .or{color:#a3aec4}
+    .fgate.dk input,.fgate.dk button{background:#0f1420;color:#e8ecf4;border-color:#3a4664}
+    .fgate.dk button.p{background:#12724c;border-color:#12724c;color:#fff}.fgate.dk button.t{background:none}
+    .fgate.dk details,.fgate.dk .kp{border-color:#26304a}
+  }`,
+
+  _box(doc, pop) {
+    if (!doc.getElementById('fg-css')) {
+      const st = doc.createElement('style'); st.id = 'fg-css'; st.textContent = this._css;
+      doc.head.appendChild(st);
+    }
+    const old = doc.getElementById('fgate'); if (old) old.remove();
+    const el = doc.createElement('div');
+    el.id = 'fgate';
+    // The desktop app has no dark-by-system mode; only the phone follows it.
+    el.className = 'fgate' + (pop ? ' pop' : '') + (doc !== document ? ' dk' : '');
+    el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.lang = 'es';
+    const bx = doc.createElement('div'); bx.className = 'bx'; el.appendChild(bx);
+    doc.body.appendChild(el);
+    return { el, bx, q: s => bx.querySelector(s) };
+  },
+
+  _home(doc) { const l = doc.defaultView.location; return l.origin + l.pathname; },
+
+  // The e-mail link and Google both come back with the session in the URL's hash.
+  // ⚠ Ignored when already signed in: a crafted link must not be able to swap the account.
+  async _return(doc, signedIn) {
+    const v = doc.defaultView, h = new URLSearchParams(v.location.hash.slice(1));
+    if (!h.has('access_token') && !h.has('error') && !h.has('error_code')) return '';
+    v.history.replaceState(null, '', v.location.pathname + v.location.search);
+    if (signedIn) return '';
+    if (h.has('access_token')) {
+      const { error } = await _deadline(_sb.auth.setSession({
+        access_token: h.get('access_token'), refresh_token: h.get('refresh_token') || '' }), 12000, 'sesión');
+      return error ? this._why(error) : '';
+    }
+    return h.get('error_code') === 'otp_expired'
+      ? 'Ese enlace venció o ya se usó. Pedí uno nuevo.' : 'No se pudo entrar. Probá de nuevo.';
+  },
+
+  _why(e) {
+    const s = ((e && e.code) || '') + ' ' + ((e && e.message) || e);
+    if (/rate.?limit|429|security purposes/i.test(s)) return 'Se pidieron varios correos seguidos. Esperá un rato o entrá con Google.';
+    if (/signups? not allowed|otp_disabled|user_not_found/i.test(s)) return 'Ese correo no está habilitado. Usá el mismo con el que entrás a Gastos.';
+    if (/expired|invalid/i.test(s)) return 'Ese enlace venció o ya se usó. Pedí uno nuevo.';
+    if (/fetch|network|respuesta|load failed/i.test(s)) return 'No hay conexión. Probá de nuevo en un momento.';
+    return 'No se pudo entrar. Probá de nuevo.';
+  },
+
+  // What was pasted: the whole link from the mail, or a numeric code if the mail has one.
+  _parse(text) {
+    const t = String(text || '').trim();
+    if (/^\d{6,10}$/.test(t)) return { code: t };
+    try {
+      let u = new URL(t);
+      const inner = /(^|\.)google\.[a-z.]+$/.test(u.hostname) && (u.searchParams.get('q') || u.searchParams.get('url'));
+      if (inner) u = new URL(inner);
+      const token = u.searchParams.get('token_hash') || u.searchParams.get('token');
+      if (token) return { token, type: u.searchParams.get('type') || 'email' };
+    } catch (e) {}
+    return null;
+  },
+
+  // → 'in' | 'offline' | 'local'
+  async require(doc, hasLocal) {
+    let session = null, msg = '', failed = false;
+    try { session = await _cloud.session(); } catch (e) { failed = true; }
+    try { msg = await this._return(doc, !!session); } catch (e) { msg = this._why(e); }
+    if (!session && !failed) { try { session = await _cloud.session(); } catch (e) { failed = true; } }
+    if (session) return 'in';
+    if (_cloud.stored()) return 'offline';
+    return this._ask(doc, hasLocal, msg);
+  },
+
+  _ask(doc, hasLocal, msg) {
+    return new Promise(resolve => {
+      const v = doc.defaultView, nav = v.navigator;
+      const icon = nav.standalone === true || (v.matchMedia && v.matchMedia('(display-mode: standalone)').matches);
+      const { el, bx, q } = this._box(doc);
+      bx.innerHTML = `
+        <h1>Entrá a Futuro</h1>
+        <p>Tus escenarios están guardados en tu cuenta. Entrás una sola vez y este equipo queda recordado.</p>
+        <div class="ms" role="status" hidden></div>
+        <form novalidate>
+          <label for="fg-mail">Tu correo, el mismo de Gastos</label>
+          <input id="fg-mail" type="email" inputmode="email" autocomplete="email" autocapitalize="off" spellcheck="false" placeholder="nombre@correo.com">
+          <button class="p" type="submit">Mandame el enlace para entrar</button>
+        </form>
+        <div class="or">o</div>
+        <button class="g" type="button">Entrar con Google</button>
+        <details${icon ? ' open' : ''}>
+          <summary>${icon ? 'Desde el ícono del celular' : '¿Abrís Futuro desde el ícono del celular?'}</summary>
+          <p>Pedí el correo, pero no toques el enlace: mantenelo apretado, elegí copiar y pegalo acá.</p>
+          <label for="fg-link">Enlace copiado del correo</label>
+          <input id="fg-link" type="text" autocomplete="off" autocapitalize="off" spellcheck="false">
+          <button class="l" type="button">Entrar con el enlace copiado</button>
+        </details>
+        ${hasLocal ? '<button class="t" type="button">Ahora no: ver solo lo guardado en este equipo</button>' : ''}`;
+      const ms = q('.ms');
+      const say = (t, bad) => { ms.hidden = !t; ms.textContent = t || ''; ms.className = 'ms' + (bad ? ' e' : ''); };
+      say(msg, true);
+      let sub = null, over = false;
+      const done = how => {
+        if (over) return; over = true;
+        if (sub) sub.unsubscribe();
+        el.remove(); resolve(how);
+      };
+      // Also fires when the link was opened in another tab of this browser.
+      sub = _sb.auth.onAuthStateChange((ev, s) => {
+        if (s) { _authUser = s.user; _updateAuthUI(); setTimeout(() => done('in'), 0); }
+      }).data.subscription;
+      const busy = async (btn, text, fn) => {
+        const was = btn.textContent; btn.disabled = true; btn.textContent = text; say('');
+        try { await fn(); } catch (e) { say(this._why(e), true); }
+        btn.disabled = false; btn.textContent = was;
+      };
+      const mail = q('#fg-mail');
+      q('form').addEventListener('submit', ev => {
+        ev.preventDefault();
+        const email = mail.value.trim();
+        if (!/^\S+@\S+\.\S+$/.test(email)) { say('Escribí tu correo completo.', true); mail.focus(); return; }
+        busy(q('button.p'), 'Mandando…', async () => {
+          // ⚠ shouldCreateUser:false — a stranger, or a typo, must not create an account.
+          const { error } = await _deadline(_sb.auth.signInWithOtp({ email,
+            options: { shouldCreateUser: false, emailRedirectTo: this._home(doc) } }), 20000);
+          if (error) throw error;
+          say(icon ? 'Listo, te mandamos un correo. Copiá el enlace y pegalo abajo.'
+                   : 'Listo, te mandamos un correo. Abrilo en este mismo equipo y tocá el enlace. Puede llegar en inglés.');
+        });
+      });
+      q('.g').addEventListener('click', () => busy(q('.g'), 'Abriendo Google…', async () => {
+        const { data, error } = await _sb.auth.signInWithOAuth({ provider: 'google',
+          options: { redirectTo: this._home(doc), skipBrowserRedirect: true } });
+        if (error) throw error;
+        v.location.assign(data.url);     // the visible page, never the engine frame
+      }));
+      q('.l').addEventListener('click', () => {
+        const p = this._parse(q('#fg-link').value);
+        if (!p) { say('Eso no parece el enlace del correo. Copialo entero y pegalo de nuevo.', true); return; }
+        if (p.code && !mail.value.trim()) { say('Escribí también tu correo arriba.', true); mail.focus(); return; }
+        busy(q('.l'), 'Entrando…', async () => {
+          const { error } = await _deadline(_sb.auth.verifyOtp(p.code
+            ? { email: mail.value.trim(), token: p.code, type: 'email' }
+            : { token_hash: p.token, type: p.type }), 20000);
+          if (error) throw error;
+        });
+      });
+      if (hasLocal) q('.t').addEventListener('click', () => done('local'));
+    });
+  },
+
+  // Signed in, but nothing in this account. → true to use it anyway.
+  emptyAccount(doc) {
+    return new Promise(resolve => {
+      const { el, bx, q } = this._box(doc);
+      bx.innerHTML = `<h1>Esta cuenta no tiene escenarios</h1>
+        <p>Entraste como <b></b>. Si esperabas ver tus escenarios, seguramente usaste otro correo. No se cambió ni se borró nada.</p>
+        <button class="p" type="button">Entrar con otro correo</button>
+        <button class="t" type="button">Es la cuenta correcta: empezar acá</button>`;
+      q('b').textContent = (_authUser && _authUser.email) || 'otra cuenta';
+      const end = v => { el.remove(); resolve(v); };
+      q('.p').addEventListener('click', () => end(false));
+      q('.t').addEventListener('click', () => end(true));
+    });
+  },
+
+  // Account panel: who is signed in, versions kept on this device, sign out here.
+  account(doc) {
+    if (!_sb) return;
+    if (!_authUser && !_cloud.stored()) {
+      this._ask(doc, true, '').then(how => {
+        // Merge instead of reloading, so edits made while signed out are considered.
+        if (how === 'in') _cloud.save(_cloud.hooks.local()).then(st => { if (st === 'empty') doc.defaultView.location.reload(); });
+      });
+      return;
+    }
+    const { el, bx, q } = this._box(doc, true);
+    const kept = _cloud.kept();
+    bx.innerHTML = `<h1>Tu cuenta</h1><p class="w"></p>
+      ${kept.length ? '<label>Versiones guardadas en este equipo</label><p>Eran distintas de las de tu cuenta. Al recuperar una se agrega como otro escenario, sin reemplazar nada.</p>' : ''}
+      <div class="ls"></div>
+      <button class="p" type="button" style="margin-top:12px">Cerrar</button>
+      <button class="t" type="button">Salir de la cuenta en este equipo</button>`;
+    q('.w').textContent = _authUser ? 'Entraste como ' + _authUser.email + '.' : 'Sin conexión: lo que cambies queda en este equipo y se sube después.';
+    kept.forEach(k => {
+      const row = doc.createElement('div'); row.className = 'kp';
+      const s = doc.createElement('span'); s.textContent = (k.sc.name || 'Escenario').trim();
+      const d = doc.createElement('small'); d.textContent = 'Guardada el ' + new Date(k.at).toLocaleDateString('es-AR');
+      s.appendChild(d); row.appendChild(s);
+      const b = doc.createElement('button'); b.type = 'button';
+      b.textContent = k.done ? 'Recuperada' : 'Recuperar'; b.disabled = !!k.done;
+      b.addEventListener('click', () => { _cloud.recover(k.sig); b.textContent = 'Recuperada'; b.disabled = true; });
+      row.appendChild(b); q('.ls').appendChild(row);
+    });
+    q('.p').addEventListener('click', () => el.remove());
+    el.addEventListener('click', e => { if (e.target === el) el.remove(); });
+    q('.t').addEventListener('click', async () => {
+      q('.t').disabled = true;
+      await _cloud.save(_cloud.hooks.local());
+      await _cloud.signOut();
+      doc.defaultView.location.reload();
+    });
+    q('.p').focus();
+  },
+
+  // Once, after versions were set aside.
+  notice(doc) {
+    const n = _cloud.kept().filter(k => !k.seen).length;
+    const old = doc.getElementById('fgate-n'); if (old) old.remove();
+    if (!n) return;
+    if (!doc.getElementById('fg-css')) { this._box(doc).el.remove(); }
+    const el = doc.createElement('div'); el.id = 'fgate-n'; el.className = 'fgate-n'; el.lang = 'es'; el.setAttribute('role', 'status');
+    el.innerHTML = '<span></span><button type="button">Ver</button><button type="button">Cerrar</button>';
+    el.firstChild.textContent = n === 1
+      ? 'Este equipo tenía una versión distinta de un escenario. Quedó guardada.'
+      : `Este equipo tenía ${n} versiones distintas de tus escenarios. Quedaron guardadas.`;
+    const seen = () => {
+      try { localStorage.setItem(_KEPT, JSON.stringify(_cloud.kept().map(k => ({ ...k, seen: true })))); } catch (e) {}
+      el.remove();
+    };
+    el.children[1].addEventListener('click', () => { seen(); this.account(doc); });
+    el.children[2].addEventListener('click', seen);
+    doc.body.appendChild(el);
+  },
+};
+
+if (_sb) {
+  // ⚠ No awaiting supabase calls in here: the client holds its lock while it runs this.
+  // ⚠ SIGNED_OUT must not clear the device's scenarios. It also fires when a session merely
+  // expires, and those may be the only copy of an unsaved edit.
+  _sb.auth.onAuthStateChange((event, session) => {
+    _authUser = session ? session.user : null;
+    if (!_authUser) _cloud.ok = false;
+    _updateAuthUI();
+  });
 }
 
 function _updateAuthUI() {
   const btn = document.getElementById('auth-cloud-btn');
-  const panel = document.getElementById('auth-panel');
-  if (!btn) return;
-  if (_authUser) {
-    const name = _authUser.email?.split('@')[0] || 'user';
-    btn.innerHTML = `☁&thinsp;${name}`;
-    btn.style.color = '#15803d';
-    btn.title = `Signed in as ${_authUser.email} — click to manage`;
-    if (panel) {
-      document.getElementById('auth-out-section').style.display = 'none';
-      document.getElementById('auth-in-section').style.display = '';
-      document.getElementById('auth-in-email').textContent = _authUser.email;
-    }
-  } else {
-    btn.innerHTML = '☁&thinsp;sign in';
-    btn.style.color = '#aaa';
-    btn.title = 'Sign in to sync across devices';
-    if (panel) {
-      document.getElementById('auth-out-section').style.display = '';
-      document.getElementById('auth-in-section').style.display = 'none';
-    }
+  if (btn) {
+    const bad = _cloud.state === 'error';
+    btn.textContent = !_authUser ? '☁ entrar' : bad ? '☁ sin guardar en la nube' : '☁ ' + (_authUser.email || 'cuenta').split('@')[0];
+    btn.style.color = _authUser && !bad ? '#15803d' : '#b45309';
+    btn.title = !_authUser ? 'Sin sesión: lo que cambies queda solo en este equipo'
+      : bad ? 'No se pudo guardar en la nube: ' + _cloud.why + '. Quedó en este equipo.' : 'Tu cuenta';
   }
-}
-
-function _toggleAuthPanel() {
-  const panel = document.getElementById('auth-panel');
-  if (!panel) return;
-  const open = panel.style.display !== 'none';
-  panel.style.display = open ? 'none' : 'block';
-  if (!open) document.getElementById('auth-msg').textContent = '';
-}
-
-async function sbSave(payload) {
-  if (!_sb) return;
-  try {
-    const { error } = await _sb.from('futuro_state').upsert({
-      id: getSbId(), data: JSON.parse(payload), updated_at: new Date().toISOString()
-    });
-    if (error) {
-      console.warn('Supabase save error', error);
-      badge('cloud ✗', 'err'); // visible failure — don't silently lie
-    }
-  } catch(e) {
-    console.warn('Supabase save failed', e);
-    badge('cloud ✗', 'err');
-  }
-}
-
-async function sbLoad() {
-  if (!_sb) return null;
-  try {
-    // Load ALL rows, merge scenarios by name keeping the most-recently-updated version
-    // of each. This means a scenario added on any device is never silently lost.
-    const { data: rows, error } = await _sb.from('futuro_state')
-      .select('data, updated_at')
-      .order('updated_at', { ascending: false })
-      .limit(30); // all plausible device rows
-    if (error || !rows?.length) return null;
-
-    // Collect all unique scenarios across all rows, newest version wins per name
-    const byName = {};  // name → { scenario, updatedAt }
-    let newestData = null;
-    let newestAt = '';
-    rows.forEach(row => {
-      if (!row.data?.scenarios) return;
-      if (row.updated_at > newestAt) { newestAt = row.updated_at; newestData = row.data; }
-      row.data.scenarios.forEach(sc => {
-        if (!byName[sc.name] || row.updated_at > byName[sc.name].at)
-          byName[sc.name] = { sc, at: row.updated_at };
-      });
-    });
-    if (!newestData) return null;
-
-    const mergedScenarios = Object.values(byName)
-      .sort((a, b) => a.at < b.at ? 1 : -1)  // newest first
-      .map(x => x.sc);
-
-    return { ...newestData, scenarios: mergedScenarios, _sbUpdatedAt: newestAt };
-  } catch(e) { /* offline */ }
-  return null;
+  if (_cloud.onState) _cloud.onState();
 }
 
 let SCENARIOS = [];
@@ -2379,7 +2750,24 @@ function ensureFields() {
 // ══════════════════════════════════════════════════════════════
 //  LOCALSTORAGE + SUPABASE PERSISTENCE
 // ══════════════════════════════════════════════════════════════
+function _livePayload() {
+  return {
+    scenarios: SCENARIOS.map(sc => sc.id === activeScenarioId ? { ...sc, data: deepCopy(S) } : sc),
+    activeId: activeScenarioId,
+    savedAt: new Date().toISOString(),
+    prefs: { yearMode: _yearMode, chartZoom: _chartZoom, timeline: _showTimeline, mcResult: _mcResult || null },
+  };
+}
+
+// ⚠ Nothing may be written before a scenario list has been applied. While the sign-in
+// screen is up SCENARIOS is [], and following the sign-in link unloads the page: without
+// this the unload saver would replace the device's scenarios with an empty list.
+let _loaded = false;
+let _opening = false;   // applying what was just read: record it, do not upload it as an edit
+
 function lsSave() {
+  if (!_loaded) return;
+  if (_opening) { _opening = false; _cloud.settle(_livePayload()); }
   try {
     const payload = JSON.stringify({
       scenarios: SCENARIOS,
@@ -2392,8 +2780,9 @@ function lsSave() {
         mcResult:    _mcResult || null,
       }
     });
-    localStorage.setItem(LS_KEY, payload);
-    sbSave(payload); // fire-and-forget cloud sync
+    const p = JSON.parse(payload);
+    _cloud.store(p);
+    _cloud.save(p); // fire-and-forget cloud sync
   } catch(e) { console.error('localStorage save failed', e); }
 }
 
@@ -2406,6 +2795,8 @@ function lsLoad() {
 }
 
 function _applyScenarios(saved) {
+  _loaded = true;
+  _opening = true;
   if (saved && saved.scenarios && saved.scenarios.length > 0) {
     SCENARIOS = saved.scenarios;
     activeScenarioId = saved.activeId || SCENARIOS[0].id;
@@ -2435,7 +2826,10 @@ function _applyScenarios(saved) {
   // Restore IBKR-pulled value: always apply if available — IBKR is the source of truth for current liquid.
   // The scenario's saved liquidBase is a fallback only when no IBKR value has ever been synced.
   const _ibkrLiq = parseFloat(localStorage.getItem('futuro-ibkr-liquid'));
-  if (_ibkrLiq > 0) {
+  // ⚠ Unless the scenario carries a NEWER pull from another device. Every device now shares
+  // one cloud row, so writing this device's old cache over it would publish a stale balance.
+  const _ibkrTs = Date.parse(localStorage.getItem('futuro-ibkr-liquid-ts') || '') || 0;
+  if (_ibkrLiq > 0 && !((Date.parse(S.liquidAsOf || '') || 0) > _ibkrTs)) {
     S.liquidBase = _ibkrLiq;
   }
   // Auto-migrate to deal model if needed
@@ -2523,49 +2917,12 @@ function _applyScenarios(saved) {
 
 async function loadScenarios() {
   badge('loading…', 'no');
-  // Always fetch both sources in parallel — pick the newest.
-  //
-  // ⚠ sbLoad() MUST be time-boxed. It awaits a network call with no deadline of its own,
-  // and a Supabase project that is paused (rather than down) accepts the connection and
-  // then never answers. That hangs this await forever, so loadScenarios() never settles,
-  // the .then() that calls initSections() never runs, and the app sits on an empty shell
-  // with no error — indistinguishable from "the page is broken". localStorage alone is a
-  // perfectly good render, so treat a slow cloud as no cloud.
-  const withDeadline = (p, ms) => Promise.race([
-    p,
-    new Promise(res => setTimeout(() => { console.warn('sbLoad timed out — using local data'); res(null); }, ms)),
-  ]);
-  const [lsData, sbData] = await Promise.all([
-    Promise.resolve(lsLoad()),
-    withDeadline(sbLoad(), 8000).catch(e => { console.warn('sbLoad failed', e); return null; }),
-  ]);
-  const lsTime = lsData?.savedAt ? new Date(lsData.savedAt).getTime() : 0;
-  const sbTime = sbData?._sbUpdatedAt ? new Date(sbData._sbUpdatedAt).getTime() : 0;
-
-  // Prefer Supabase only when it's STRICTLY newer — localStorage wins on tie
-  // (LS is always written before sbSave completes, so equal timestamps = same data)
-  const best = (sbData?.scenarios?.length > 0 && sbTime > lsTime) ? sbData
-             : (lsData?.scenarios?.length > 0) ? lsData
-             : (sbData?.scenarios?.length > 0) ? sbData
-             : null;
-
-  if (best) {
-    _applyScenarios(best); // _applyScenarios already calls saveActive() → lsSave() → sbSave()
-    return;
-  }
-  // Fall back to bundled scenarios.json seed
-  try {
-    const res = await fetch('./scenarios.json');
-    if (res.ok) {
-      const data = await res.json();
-      if (data && data.scenarios && data.scenarios.length > 0) {
-        _applyScenarios(data);
-        lsSave();
-        return;
-      }
-    }
-  } catch (e) { /* not present — fall through */ }
-  _applyScenarios(null); // fresh start
+  // The sign-in, the cloud read and the merge all live in _cloud.start(). Every network
+  // step inside it is time-boxed: a paused Supabase project accepts the connection and
+  // never answers, and an unbounded await here leaves the app on an empty shell.
+  const r = await _cloud.start(document, lsLoad());
+  _applyScenarios(r.payload);   // null → a fresh plan
+  _gate.notice(document);
 }
 
 let _saveTimer;
@@ -6009,12 +6366,6 @@ document.addEventListener('click', e => {
   if (openId !== null && !e.target.closest('.expand-card') && !e.target.closest('.item-row')) {
     openId = null; renderAll();
   }
-  // Close auth panel when clicking outside
-  const authPanel = document.getElementById('auth-panel');
-  if (authPanel && authPanel.style.display !== 'none' &&
-      !e.target.closest('#auth-panel') && !e.target.closest('#auth-cloud-btn')) {
-    authPanel.style.display = 'none';
-  }
 });
 
 // Pressing Enter or Escape closes the event modal
@@ -7550,16 +7901,6 @@ function renderEvents() {
 function syncSettingsPanel() {
   const keyEl = document.getElementById('claude-key-input');
   if (keyEl) keyEl.value = localStorage.getItem('futuro_claude_key') || '';
-  const idEl = document.getElementById('sb-id-input');
-  if (idEl) idEl.value = getSbId();
-}
-
-function applySbId() {
-  const val = document.getElementById('sb-id-input').value.trim();
-  if (!val) return;
-  localStorage.setItem(SB_ID_KEY, val);
-  localStorage.removeItem(LS_KEY); // force reload from new cloud ID
-  loadScenarios();
 }
 
 function toggleSettings() {
@@ -8564,10 +8905,9 @@ async function ibkrSync({ manual = false } = {}) {
   if (!btn) return;
   if (manual) { btn.textContent = '…'; btn.disabled = true; }
   try {
-    const res = await fetch(
-      `${SB_URL}/functions/v1/get-ibkr-liquid`,
-      { headers: { 'Authorization': `Bearer ${SB_ANON}`, 'Content-Type': 'application/json' } }
-    );
+    const headers = await _cloud.headers();
+    if (!headers) throw new Error('Entrá con tu cuenta para actualizar el saldo');
+    const res = await fetch(`${SB_URL}/functions/v1/get-ibkr-liquid`, { headers });
     const data = await res.json().catch(() => ({}));
     // The function reports precisely what failed — a missing secret, an IBKR error code,
     // an unparseable report. Passing only `error` through threw that away.
@@ -8629,7 +8969,8 @@ function _ibkrFresh(now) {
   // No local pull on THIS device does not mean the figure is undated: the scenario carries
   // liquidAsOf from whichever device last pulled, and that is the number on screen.
   const sc = (typeof S !== 'undefined' && S) || null;
-  if ((!ts || !(v > 0)) && sc && sc.liquidAsOf && sc.liquidBase > 0) {
+  // Newest wins, same rule as _applyScenarios and the phone.
+  if ((!ts || !(v > 0) || Date.parse(sc?.liquidAsOf || '') > Date.parse(ts)) && sc && sc.liquidAsOf && sc.liquidBase > 0) {
     ts = sc.liquidAsOf; v = sc.liquidBase; src = 'synced';
   }
   if (!(v > 0) && sc && sc.liquidBase > 0) {
@@ -8789,8 +9130,9 @@ document.addEventListener('keydown', e => {
 
 async function gastosSync() {
   try {
-    const res = await fetch(`${GASTOS_URL}/functions/v1/monthly-actuals`,
-      { headers: { 'Authorization': `Bearer ${GASTOS_ANON}` } });
+    const headers = await _cloud.headers();
+    if (!headers) throw new Error('sin sesión');
+    const res = await fetch(`${GASTOS_URL}/functions/v1/monthly-actuals`, { headers });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || 'Status ' + res.status);
     // A month whose statements were only uploaded to the 23rd is not a cheap month, it is
@@ -8833,8 +9175,9 @@ async function gastosSync() {
 
 async function projectActualsSync() {
   try {
-    const res = await fetch(`${GASTOS_URL}/functions/v1/project-actuals`,
-      { headers: { 'Authorization': `Bearer ${GASTOS_ANON}` } });
+    const headers = await _cloud.headers();
+    if (!headers) throw new Error('sin sesión');
+    const res = await fetch(`${GASTOS_URL}/functions/v1/project-actuals`, { headers });
     const data = await res.json();
     if (!res.ok) throw new Error(data?.error || 'Status ' + res.status);
     // Normalize keys to lowercase so matching is case-insensitive
@@ -9460,6 +9803,15 @@ const _engineOnly = window.__engineOnly === 1 || /[?&]engineonly=1/.test(locatio
 if (_engineOnly) {
   window._engineReady = true;
 } else {
+  _cloud.hooks = {
+    local: _livePayload,
+    adopt: p => { clearTimeout(_saveTimer); _applyScenarios(p); _gate.notice(document); },
+    recover: sc => {
+      saveActive();
+      SCENARIOS.push(sc);
+      saveActive(); renderScenarioBar();
+    },
+  };
   loadScenarios()
     .then(() => {
       const autoOn = localStorage.getItem('futuro-ibkr-auto') === '1';
@@ -9483,17 +9835,14 @@ if (_engineOnly) {
 if (!_engineOnly) {
   window.addEventListener('beforeunload', () => {
     clearTimeout(_saveTimer);
-    try {
-      const payload = JSON.stringify({ scenarios: SCENARIOS.map(sc =>
-        sc.id === activeScenarioId ? { ...sc, data: deepCopy(S) } : sc
-      ), activeId: activeScenarioId, savedAt: new Date().toISOString() });
-      localStorage.setItem(LS_KEY, payload);
-    } catch(e) {}
+    if (_loaded) _cloud.store(_livePayload());
   });
 
   // Also save when the tab loses visibility (user switches tabs before reloading)
   document.addEventListener('visibilitychange', () => {
+    if (!_loaded) return;
     if (document.visibilityState === 'hidden') saveActive();
+    else _cloud.refresh();
   });
 }
 </script>
